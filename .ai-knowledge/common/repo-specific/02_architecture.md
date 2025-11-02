@@ -455,4 +455,401 @@ import { CqrsModule } from '@nestjs/cqrs';
 
 ---
 
+## Testing Strategy
+
+### Nguyên tắc Testing
+- **Unit Tests cho Domain**: Test pure domain logic, không phụ thuộc infrastructure
+- **Unit Tests cho Use Cases**: Test với mock repository interface, không phụ thuộc infrastructure layer
+- **Integration Tests cho Infrastructure**: Test repository với database thực hoặc in-memory
+- **E2E Tests**: Test toàn bộ flow từ controller đến database
+
+### Test Use Case (Isolated - Không phụ thuộc Infrastructure)
+
+Use case test nên **hoàn toàn độc lập** với infrastructure layer bằng cách mock repository interface:
+
+```ts
+// application/use-cases/create-partner.use-case.spec.ts
+import { Test, TestingModule } from '@nestjs/testing'
+import { CreatePartnerUseCase } from './create-partner.use-case'
+import { PARTNER_REPOSITORY } from '../../domain/repositories/partner-repository'
+import type { PartnerRepository } from '../../domain/repositories/partner-repository'
+import { Partner } from '../../domain/entities/partner.entity'
+import { CreatePartnerDto } from '../dto/create-partner.dto'
+
+// ✅ QUAN TRỌNG: KHÔNG import TypeOrmPartnerRepository
+// ❌ import { TypeOrmPartnerRepository } from '../../../infrastructure/...'  // SAI!
+
+describe('CreatePartnerUseCase', () => {
+  let useCase: CreatePartnerUseCase
+  let mockRepository: jest.Mocked<PartnerRepository>
+
+  beforeEach(async () => {
+    // Tạo mock object implement interface, không phải real implementation
+    mockRepository = {
+      save: jest.fn(),
+      findById: jest.fn(),
+    } as jest.Mocked<PartnerRepository>
+
+    // Test module chỉ có use-case và mock repository
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        CreatePartnerUseCase,
+        {
+          provide: PARTNER_REPOSITORY,
+          useValue: mockRepository, // Mock object, không phải TypeOrmPartnerRepository
+        },
+      ],
+    }).compile()
+
+    useCase = module.get<CreatePartnerUseCase>(CreatePartnerUseCase)
+  })
+
+  afterEach(() => {
+    jest.clearAllMocks()
+  })
+
+  describe('execute', () => {
+    it('should create partner successfully', async () => {
+      // Arrange
+      const dto: CreatePartnerDto = {
+        name: 'Đối tác Test',
+        type: 'vendor',
+      }
+
+      const savedPartner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: dto.name,
+        status: 'active',
+        type: dto.type,
+      })
+
+      mockRepository.save.mockResolvedValue(savedPartner)
+
+      // Act
+      const result = await useCase.execute(dto)
+
+      // Assert
+      expect(mockRepository.save).toHaveBeenCalledTimes(1)
+      
+      // Verify entity được tạo đúng business logic
+      const savedCall = mockRepository.save.mock.calls[0][0]
+      expect(savedCall).toBeInstanceOf(Partner)
+      expect(savedCall.name).toBe(dto.name)
+      expect(savedCall.status).toBe('active') // Business rule: luôn active khi tạo mới
+      expect(savedCall.id).toBeDefined() // UUID được generate
+
+      // Verify response DTO
+      expect(result.id).toBe(savedPartner.id)
+      expect(result.status).toBe('active')
+    })
+
+    it('should propagate repository errors', async () => {
+      const dto: CreatePartnerDto = { name: 'Test', type: 'vendor' }
+      const error = new Error('Database connection failed')
+      mockRepository.save.mockRejectedValue(error)
+
+      await expect(useCase.execute(dto)).rejects.toThrow('Database connection failed')
+    })
+  })
+})
+```
+
+**Lợi ích:**
+- ✅ Test isolated - không phụ thuộc database
+- ✅ Test nhanh - chạy trong memory
+- ✅ Test business logic thuần túy
+- ✅ Dễ test error cases
+- ✅ Tuân thủ Clean Architecture - không import infrastructure
+
+### Test Domain Entity (Pure Unit Test)
+
+Domain test phải **hoàn toàn pure** - không import từ application/infrastructure/interface:
+
+```ts
+// domain/entities/partner.entity.spec.ts
+import { Partner } from './partner.entity'
+
+// ✅ QUAN TRỌNG: Chỉ import domain, KHÔNG import infrastructure/application
+// ❌ import { PartnerRepository } from '../repositories/partner-repository'  // SAI!
+// ❌ import { CreatePartnerDto } from '../../application/dto/create-partner.dto'  // SAI!
+
+describe('Partner Entity - Domain Logic', () => {
+  describe('constructor', () => {
+    it('should create partner with valid data', () => {
+      // Arrange & Act
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác A',
+        status: 'active',
+        type: 'vendor',
+      })
+
+      // Assert
+      expect(partner.id).toBe('550e8400-e29b-41d4-a716-446655440000')
+      expect(partner.name).toBe('Đối tác A')
+      expect(partner.status).toBe('active')
+      expect(partner.type).toBe('vendor')
+    })
+
+    it('should throw error when name is empty', () => {
+      // Arrange & Act & Assert - Business rule validation
+      expect(() => {
+        new Partner({
+          id: '550e8400-e29b-41d4-a716-446655440000',
+          name: '',
+          status: 'active',
+          type: 'vendor',
+        })
+      }).toThrow('Name is required')
+    })
+
+    it('should accept all valid partner types', () => {
+      const types: Array<'dealer' | 'vendor' | 'distributor'> = ['dealer', 'vendor', 'distributor']
+
+      types.forEach((type) => {
+        const partner = new Partner({
+          id: '550e8400-e29b-41d4-a716-446655440000',
+          name: 'Test Partner',
+          status: 'active',
+          type,
+        })
+
+        expect(partner.type).toBe(type)
+      })
+    })
+
+    it('should accept all valid partner statuses', () => {
+      const statuses: Array<'active' | 'inactive' | 'terminated'> = ['active', 'inactive', 'terminated']
+
+      statuses.forEach((status) => {
+        const partner = new Partner({
+          id: '550e8400-e29b-41d4-a716-446655440000',
+          name: 'Test Partner',
+          status,
+          type: 'vendor',
+        })
+
+        expect(partner.status).toBe(status)
+      })
+    })
+  })
+
+  describe('deactivate - Business Logic', () => {
+    it('should set status to inactive when deactivating active partner', () => {
+      // Arrange
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Active',
+        status: 'active',
+        type: 'vendor',
+      })
+
+      // Act
+      partner.deactivate()
+
+      // Assert - Business rule: active -> inactive
+      expect(partner.status).toBe('inactive')
+    })
+
+    it('should set status to inactive when deactivating inactive partner (idempotent)', () => {
+      // Arrange
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Inactive',
+        status: 'inactive',
+        type: 'vendor',
+      })
+
+      // Act
+      partner.deactivate()
+
+      // Assert - Business rule: inactive -> inactive (no-op, idempotent)
+      expect(partner.status).toBe('inactive')
+    })
+
+    it('should not change status when partner is terminated', () => {
+      // Arrange
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Terminated',
+        status: 'terminated',
+        type: 'vendor',
+      })
+
+      const originalStatus = partner.status
+
+      // Act
+      partner.deactivate()
+
+      // Assert - Business rule: terminated cannot be deactivated
+      expect(partner.status).toBe(originalStatus)
+      expect(partner.status).toBe('terminated')
+    })
+
+    it('should preserve type when deactivating', () => {
+      // Arrange
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Test',
+        status: 'active',
+        type: 'dealer',
+      })
+
+      const originalType = partner.type
+
+      // Act
+      partner.deactivate()
+
+      // Assert - Type should not change (immutability)
+      expect(partner.type).toBe(originalType)
+      expect(partner.type).toBe('dealer')
+    })
+
+    it('should preserve name and id when deactivating', () => {
+      // Arrange
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Test',
+        status: 'active',
+        type: 'vendor',
+      })
+
+      const originalName = partner.name
+      const originalId = partner.id
+
+      // Act
+      partner.deactivate()
+
+      // Assert - Name and ID should not change
+      expect(partner.name).toBe(originalName)
+      expect(partner.id).toBe(originalId)
+    })
+  })
+})
+```
+
+**Đặc điểm Domain Test:**
+- ✅ **Pure** - Không import từ application/infrastructure/interface
+- ✅ **Isolated** - Không phụ thuộc database, HTTP, framework
+- ✅ **Fast** - Chạy trong memory, cực nhanh
+- ✅ **Focus on Business Rules** - Test logic nghiệp vụ, không test implementation details
+- ✅ **100% Coverage Goal** - Domain logic phải được test đầy đủ
+
+**Test các loại Business Rules:**
+1. **Validation Rules**: Constructor validation (name required)
+2. **State Transition Rules**: deactivate() logic (active → inactive, terminated không đổi)
+3. **Immutability Rules**: Type, ID không thay đổi
+4. **Idempotency**: Gọi deactivate() nhiều lần có cùng kết quả
+
+### Test Infrastructure Repository (Integration Test)
+
+```ts
+// infrastructure/persistence/typeorm/partner.repository.spec.ts
+import { Test, TestingModule } from '@nestjs/testing'
+import { TypeOrmModule } from '@nestjs/typeorm'
+import { DataSource } from 'typeorm'
+import { TypeOrmPartnerRepository } from './partner.repository'
+import { PartnerOrmEntity } from './partner.orm-entity'
+import { Partner } from '../../../domain/entities/partner.entity'
+
+describe('TypeOrmPartnerRepository', () => {
+  let repository: TypeOrmPartnerRepository
+  let dataSource: DataSource
+  let module: TestingModule
+
+  beforeAll(async () => {
+    module = await Test.createTestingModule({
+      imports: [
+        TypeOrmModule.forRoot({
+          type: 'postgres',
+          host: process.env.TEST_DB_HOST || 'localhost',
+          port: Number(process.env.TEST_DB_PORT ?? 5432),
+          username: process.env.TEST_DB_USER || 'postgres',
+          password: process.env.TEST_DB_PASS || 'postgres',
+          database: process.env.TEST_DB_NAME || 'prm_test',
+          entities: [PartnerOrmEntity],
+          synchronize: true, // Chỉ dùng trong test
+          dropSchema: true,
+        }),
+        TypeOrmModule.forFeature([PartnerOrmEntity]),
+      ],
+      providers: [TypeOrmPartnerRepository],
+    }).compile()
+
+    repository = module.get<TypeOrmPartnerRepository>(TypeOrmPartnerRepository)
+    dataSource = module.get<DataSource>(DataSource)
+  })
+
+  afterEach(async () => {
+    await dataSource.query('TRUNCATE TABLE partners CASCADE')
+  })
+
+  afterAll(async () => {
+    await dataSource.destroy()
+    await module.close()
+  })
+
+  describe('save', () => {
+    it('should save partner to database', async () => {
+      const partner = new Partner({
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        name: 'Đối tác Test',
+        status: 'active',
+        type: 'vendor'
+      })
+
+      const saved = await repository.save(partner)
+
+      expect(saved.id).toBe(partner.id)
+      
+      // Verify in database
+      const found = await dataSource
+        .getRepository(PartnerOrmEntity)
+        .findOne({ where: { id: partner.id } })
+      
+      expect(found).toBeDefined()
+      expect(found?.name).toBe('Đối tác Test')
+    })
+  })
+})
+```
+
+### Test Pyramid
+
+```
+        /\
+       /  \  E2E Tests (few) - Test toàn bộ hệ thống
+      /----\
+     /      \  Integration Tests (some) - Test với database
+    /--------\
+   /          \  Unit Tests (many) - Test domain & use-case với mock
+  /------------\
+```
+
+**Coverage Goals:**
+- Domain Layer: 100% coverage
+- Application Layer (Use Cases): 80%+ coverage
+- Infrastructure Layer: 80%+ coverage
+
+### Best Practices
+
+1. **Test Isolation**: Mỗi test độc lập, không phụ thuộc test khác
+2. **Domain Test = Pure Unit Test**: Domain test KHÔNG import từ application/infrastructure/interface
+3. **Use Case Test với Mock Interface**: Mock repository interface, không mock concrete implementation
+4. **Arrange-Act-Assert Pattern**: Tổ chức test code rõ ràng
+5. **Test Business Logic, không test Code**: Focus vào test business rules, không test implementation details
+6. **Test Error Cases**: Test cả success và error scenarios
+7. **Fast Unit Tests**: Unit tests phải chạy nhanh (< 1s cho toàn bộ)
+8. **100% Domain Coverage**: Domain logic phải được test đầy đủ (100% coverage goal)
+
+**Quy tắc Import trong Test:**
+
+| Layer | Được phép import | KHÔNG được import |
+|-------|------------------|-------------------|
+| **Domain Test** | Chỉ domain layer (entities, types, value-objects) | Application, Infrastructure, Interface |
+| **Use Case Test** | Domain + Application + Mock interfaces | Concrete infrastructure implementations |
+| **Infrastructure Test** | Tất cả layers (integration test) | - |
+
+---
+
 Bạn có thể copy-paste từng đoạn này vào các file thực tế, mỗi phần đều có chú thích chuẩn Clean Architecture và DDD.
