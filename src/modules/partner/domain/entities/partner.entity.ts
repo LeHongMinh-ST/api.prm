@@ -9,6 +9,11 @@ export class Partner extends BaseEntity<string> {
 
   constructor(params: { id: string; name: string; status: PartnerStatus; type: PartnerType }) {
     super(params.id)
+
+    if (!params.name) {
+      throw new Error('Name is required')
+    }
+
     this.name = params.name
     this.status = params.status
     this.type = params.type

@@ -64,9 +64,11 @@ apps/
 ### Ví dụ: Interface repository và bind provider (PostgreSQL)
 ```ts
 // domain/repositories/partner-repository.ts
+import type { Partner } from '../entities/partner.entity'
+
 export interface PartnerRepository {
   findById(id: string): Promise<Partner | null>
-  save(partner: Partner): Promise<void>
+  save(partner: Partner): Promise<Partner>
 }
 
 export const PARTNER_REPOSITORY = Symbol('PartnerRepository')
@@ -75,13 +77,41 @@ export const PARTNER_REPOSITORY = Symbol('PartnerRepository')
 ```ts
 // infrastructure/persistence/typeorm/partner.repository.ts
 import { Injectable } from '@nestjs/common'
-import { PartnerRepository } from '../../domain/repositories/partner-repository'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { Partner } from '../../../domain/entities/partner.entity'
+import type { PartnerRepository } from '../../../domain/repositories/partner-repository'
+import type { PartnerStatus, PartnerType } from '../../../domain/types/partner.types'
+import { PartnerOrmEntity } from './partner.orm-entity'
 
 @Injectable()
 export class TypeOrmPartnerRepository implements PartnerRepository {
-  // Note: inject DataSource/Repository từ TypeORM tại đây
-  async findById (id: string) { /* ... */ return null }
-  async save (partner: any) { /* ... */ }
+  constructor(
+    @InjectRepository(PartnerOrmEntity)
+    private readonly repo: Repository<PartnerOrmEntity>
+  ) {}
+
+  async findById(id: string): Promise<Partner | null> {
+    const row = await this.repo.findOne({ where: { id } })
+    if (!row) return null
+    return new Partner({
+      id: row.id,
+      name: row.name,
+      status: row.status as PartnerStatus,
+      type: row.type as PartnerType
+    })
+  }
+
+  async save(partner: Partner): Promise<Partner> {
+    const row = this.repo.create({
+      id: partner.id,
+      name: partner.name,
+      status: partner.status,
+      type: partner.type
+    })
+    await this.repo.save(row)
+    return partner
+  }
 }
 ```
 
@@ -91,12 +121,16 @@ import { Module } from '@nestjs/common'
 import { TypeOrmModule } from '@nestjs/typeorm'
 import { PARTNER_REPOSITORY } from './domain/repositories/partner-repository'
 import { TypeOrmPartnerRepository } from './infrastructure/persistence/typeorm/partner.repository'
+import { PartnerOrmEntity } from './infrastructure/persistence/typeorm/partner.orm-entity'
+import { CreatePartnerUseCase } from './application/use-cases/create-partner.use-case'
+import { PartnerController } from './interface/http/controllers/partner.controller'
 
 @Module({
-  imports: [TypeOrmModule.forFeature([/* Entities */])],
+  imports: [TypeOrmModule.forFeature([PartnerOrmEntity])],
+  controllers: [PartnerController],
   providers: [
     { provide: PARTNER_REPOSITORY, useClass: TypeOrmPartnerRepository },
-    // Các use case (application services/handlers) inject qua token trên
+    CreatePartnerUseCase
   ],
   exports: [PARTNER_REPOSITORY]
 })
@@ -106,40 +140,59 @@ export class PartnerModule {}
 ```ts
 // application/use-cases/create-partner.use-case.ts
 import { Inject, Injectable } from '@nestjs/common'
-import { PARTNER_REPOSITORY, PartnerRepository } from '../../domain/repositories/partner-repository'
+import { PARTNER_REPOSITORY } from '../../domain/repositories/partner-repository'
+import type { PartnerRepository } from '../../domain/repositories/partner-repository'
+import { CreatePartnerDto } from '../dto/create-partner.dto'
+import { Partner } from '../../domain/entities/partner.entity'
+import { toPartnerResponseDto } from '../mappers/partner.mapper'
 
 @Injectable()
 export class CreatePartnerUseCase {
-  constructor (
+  constructor(
     @Inject(PARTNER_REPOSITORY) private readonly partnerRepo: PartnerRepository
   ) {}
 
-  // Create partner flow using domain rules
-  async execute (input: { name: string }) {
-    // 1) validate input → 2) create domain entity → 3) persist via repo
+  async execute(dto: CreatePartnerDto) {
+    // Create domain entity with business logic
+    const partner = new Partner({
+      id: crypto.randomUUID(),
+      name: dto.name,
+      status: 'active',
+      type: dto.type
+    })
+    // Repository returns domain entity
+    const savedPartner = await this.partnerRepo.save(partner)
+    // Map domain entity to response DTO
+    return toPartnerResponseDto(savedPartner)
   }
 }
 ```
 
 ### Cấu hình PostgreSQL
 ```ts
-// apps/api/src/config/typeorm.config.ts
+// src/config/typeorm.config.ts
 import { TypeOrmModuleOptions } from '@nestjs/typeorm'
 
-export const typeOrmConfig: TypeOrmModuleOptions = {
+const baseConfig: TypeOrmModuleOptions = {
   type: 'postgres',
-  host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT || 5432),
+  host: process.env.DB_HOST || 'localhost',
+  port: Number(process.env.DB_PORT ?? 5432),
   username: process.env.DB_USER,
-  password: process.env.DB_PASS,
   database: process.env.DB_NAME,
   autoLoadEntities: true,
   synchronize: false // không bật ở production
 }
+
+// Only set password when provided and always coerce to string
+if (process.env.DB_PASS !== undefined) {
+  ;(baseConfig as any).password = String(process.env.DB_PASS)
+}
+
+export const typeOrmConfig: TypeOrmModuleOptions = baseConfig
 ```
 
 ```ts
-// apps/api/src/app.module.ts
+// src/app.module.ts
 import { Module } from '@nestjs/common'
 import { TypeOrmModule } from '@nestjs/typeorm'
 import { typeOrmConfig } from './config/typeorm.config'
@@ -160,9 +213,14 @@ export class AppModule {}
 - Khi scale, trích `partner` thành microservice: giữ domain/application như cũ, thay adapter `infrastructure` bằng transport (RMQ/Kafka/Redis) và HTTP gateway.
 
 ### Quy ước & best practices
-- Không import ngược: `domain` không import từ `application`/`infrastructure`.
+- Không import ngược: `domain` không import từ `application`/`infrastructure`/`interface`.
 - Tất cả phụ thuộc cụ thể (db/http/cache) nằm ở `infrastructure` và bind qua provider token.
 - DTO vào/ra tách biệt với entity domain, mapping rõ ràng.
+- **Repository trả về domain entity trực tiếp**, không dùng domain DTO riêng.
+- **Mapper nhận domain entity và map sang response DTO** (application layer có thể phụ thuộc domain layer).
+- **Controller nằm trong `interface/http/controllers`**, không nằm trong `infrastructure`.
+- Types được tách riêng trong `domain/types/` để tái sử dụng.
+- Sử dụng `import type` cho các type/interface trong constructor DI để tránh lỗi `isolatedModules`.
 - Transaction, idempotency, và outbox pattern cho use case ghi nhiều aggregate.
 - Kiểm thử: unit cho domain, integration cho repository và controller.
 
@@ -172,26 +230,40 @@ export class AppModule {}
 
 ### 1. Domain Layer
 
-#### a) Entity (entities/partner.entity.ts)
+#### a) Types (domain/types/partner.types.ts)
 ```ts
+// Domain types - shared type definitions
+export type PartnerStatus = 'active' | 'inactive' | 'terminated'
+export type PartnerType = 'dealer' | 'vendor' | 'distributor'
+```
+
+#### b) Entity (entities/partner.entity.ts)
+```ts
+import { BaseEntity } from '../../../../shared/kernel/base-entity'
+import type { PartnerStatus, PartnerType } from '../types/partner.types'
+
 // Partner entity định nghĩa quy tắc nghiệp vụ của đối tác
-export class Partner {
-  constructor(
-    public readonly id: string,
-    public name: string,
-    public readonly status: 'active' | 'inactive' | 'terminated',
-    public readonly type: 'dealer' | 'vendor' | 'distributor',
-    // ... các thuộc tính khác
-  ) {}
+export class Partner extends BaseEntity<string> {
+  public name: string
+  public status: PartnerStatus
+  public readonly type: PartnerType
+
+  constructor(params: { id: string; name: string; status: PartnerStatus; type: PartnerType }) {
+    super(params.id)
+    this.name = params.name
+    this.status = params.status
+    this.type = params.type
+  }
 
   // Domain logic: update trạng thái
-  deactivate() {
-    // Validate logic trước khi chuyển trạng thái
+  deactivate(): void {
+    if (this.status === 'terminated') return
+    this.status = 'inactive'
   }
 }
 ```
 
-#### b) Value Object (value-objects/bank-account.vo.ts)
+#### c) Value Object (value-objects/bank-account.vo.ts)
 ```ts
 // Đảm bảo nguyên tắc bất biến cho tài khoản ngân hàng
 export class BankAccount {
@@ -215,69 +287,102 @@ export class CreatePartnerDto {
 
 #### b) Mapper (application/mappers/partner.mapper.ts)
 ```ts
-import { Partner } from '../../domain/entities/partner.entity';
-import { PartnerResponseDto } from '../dto/partner-response.dto';
+import type { Partner } from '../../domain/entities/partner.entity'
+import { PartnerResponseDto } from '../dto/partner-response.dto'
 
-// Biến domain entity thành DTO trả về client
+// Map domain entity to response DTO
 export const toPartnerResponseDto = (partner: Partner): PartnerResponseDto => ({
   id: partner.id,
   name: partner.name,
   status: partner.status,
   type: partner.type
-});
+})
 ```
 
 #### c) Use-case (application/use-cases/create-partner.use-case.ts)
 ```ts
-import { CreatePartnerDto } from '../dto/create-partner.dto';
-import { Inject, Injectable } from '@nestjs/common';
-import { PARTNER_REPOSITORY, PartnerRepository } from '../../domain/repositories/partner-repository';
-import { toPartnerResponseDto } from '../mappers/partner.mapper';
+import { Inject, Injectable } from '@nestjs/common'
+import { PARTNER_REPOSITORY } from '../../domain/repositories/partner-repository'
+import type { PartnerRepository } from '../../domain/repositories/partner-repository'
+import { CreatePartnerDto } from '../dto/create-partner.dto'
+import { Partner } from '../../domain/entities/partner.entity'
+import { toPartnerResponseDto } from '../mappers/partner.mapper'
 
 @Injectable()
 export class CreatePartnerUseCase {
-  constructor (
+  constructor(
     @Inject(PARTNER_REPOSITORY) private readonly partnerRepo: PartnerRepository
   ) {}
 
   async execute(dto: CreatePartnerDto) {
-    const partner = new Partner(/*..., nhập dto */);
-    await this.partnerRepo.save(partner);
-    return toPartnerResponseDto(partner); // Luôn trả về DTO, không trả domain entity
+    // Create domain entity with business logic
+    const partner = new Partner({
+      id: crypto.randomUUID(),
+      name: dto.name,
+      status: 'active',
+      type: dto.type
+    })
+    // Repository returns domain entity
+    const savedPartner = await this.partnerRepo.save(partner)
+    // Map domain entity to response DTO
+    return toPartnerResponseDto(savedPartner)
   }
 }
 ```
 
-### 3. Infrastructure/Presentation Layer
+### 3. Interface Layer (Presentation)
 
-#### a) Controller (infrastructure/http/controllers/partner.controller.ts)
+#### a) Controller (interface/http/controllers/partner.controller.ts)
 ```ts
-import { Controller, Post, Body } from '@nestjs/common';
-import { CreatePartnerUseCase } from '../../../application/use-cases/create-partner.use-case';
-import { CreatePartnerDto } from '../../../application/dto/create-partner.dto';
-import { PartnerResponseDto } from '../../../application/dto/partner-response.dto';
+import { Body, Controller, Post } from '@nestjs/common'
+import { CreatePartnerUseCase } from '../../../application/use-cases/create-partner.use-case'
+import { CreatePartnerDto } from '../../../application/dto/create-partner.dto'
+import { PartnerResponseDto } from '../../../application/dto/partner-response.dto'
 
 @Controller('partners')
 export class PartnerController {
-  // Inject use case qua constructor
   constructor(private readonly createPartnerUseCase: CreatePartnerUseCase) {}
 
   @Post()
   async create(@Body() dto: CreatePartnerDto): Promise<PartnerResponseDto> {
-    // Trả về DTO chuẩn, không trả entity hoặc raw object
-    return this.createPartnerUseCase.execute(dto);
+    return this.createPartnerUseCase.execute(dto)
   }
+}
+```
+
+### 4. Infrastructure Layer (Adapters)
+
+#### a) ORM Entity (infrastructure/persistence/typeorm/partner.orm-entity.ts)
+```ts
+import { Column, Entity, PrimaryColumn } from 'typeorm'
+
+@Entity('partners')
+export class PartnerOrmEntity {
+  @PrimaryColumn('uuid')
+  id!: string
+
+  @Column({ type: 'varchar', length: 255 })
+  name!: string
+
+  @Column({ type: 'varchar', length: 32 })
+  status!: string
+
+  @Column({ type: 'varchar', length: 32 })
+  type!: string
 }
 ```
 
 #### b) Response chuẩn hóa (application/dto/partner-response.dto.ts)
 ```ts
 export class PartnerResponseDto {
-  id: string; name: string; status: string; type: string;
+  id!: string
+  name!: string
+  status!: string
+  type!: string
 }
 ```
 
-### 4. Sự kiện & giao tiếp inter-module
+### 5. Sự kiện & giao tiếp inter-module
 
 #### a) Service sync call (infrastructure/service-token/service-provider.ts)
 ```ts
@@ -290,7 +395,7 @@ export class CommissionServiceCaller {
   ) {}
 }
 ```
-#### b) Event nội bộ async (infrastructure/messaging/subscribers/partner-created.handler.ts)
+#### b) Event nội bộ async (interface/messaging/subscribers/partner-created.handler.ts)
 ```ts
 import { EventsHandler, IEventHandler } from '@nestjs/cqrs';
 
@@ -318,9 +423,11 @@ import { CqrsModule } from '@nestjs/cqrs';
 ---
 ## Chuẩn response trả ra và best practice
 - Response chuẩn hóa qua DTO output. Không trả raw entity hoặc instance TypeORM.
-- Luôn mapping output từ domain/entity sang response DTO trong use-case hoặc controller.
+- **Repository trả về domain entity**, UseCase nhận entity và map sang response DTO qua mapper.
+- Luôn mapping output từ domain entity sang response DTO trong use-case.
 - Xử lý exception và trả mã lỗi HTTP logic trong controller hoặc ExceptionFilter custom.
 - Các module giao tiếp sync qua injection interface, async qua EventBus/EventPublisher.
+- **Data flow**: Controller → UseCase (tạo entity) → Repository (trả entity) → UseCase → Mapper (entity → DTO) → Controller → Response
 
 **Ví dụ response chuẩn:**
 ```json
