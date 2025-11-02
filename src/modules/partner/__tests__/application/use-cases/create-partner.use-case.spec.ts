@@ -1,9 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing'
-import { CreatePartnerUseCase } from './create-partner.use-case'
-import { PARTNER_REPOSITORY } from '../../domain/repositories/partner-repository'
-import type { PartnerRepository } from '../../domain/repositories/partner-repository'
-import { Partner } from '../../domain/entities/partner.entity'
-import { CreatePartnerDto } from '../dto/create-partner.dto'
+import { CreatePartnerUseCase } from '../../../application/use-cases/create-partner.use-case'
+import { PARTNER_REPOSITORY } from '../../../domain/repositories/partner-repository'
+import type { PartnerRepository } from '../../../domain/repositories/partner-repository'
+import { Partner } from '../../../domain/entities/partner.entity'
+import { CreatePartnerDto } from '../../../application/dto/create-partner.dto'
 
 describe('CreatePartnerUseCase', () => {
   let useCase: CreatePartnerUseCase
@@ -242,3 +242,4 @@ describe('CreatePartnerUseCase', () => {
     })
   })
 })
+

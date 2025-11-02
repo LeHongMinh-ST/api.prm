@@ -1,4 +1,4 @@
-import { Partner } from './partner.entity'
+import { Partner } from '../../../domain/entities/partner.entity'
 
 describe('Partner Entity - Domain Logic', () => {
   describe('constructor', () => {

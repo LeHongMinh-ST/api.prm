@@ -53,6 +53,13 @@ apps/
               guards/
             messaging/
               subscribers/
+          __tests__/        # Test files - tách biệt khỏi source code
+            domain/
+              entities/
+                partner.entity.spec.ts
+            application/
+              use-cases/
+                create-partner.use-case.spec.ts
           partner.module.ts  # bind providers, export interface tokens
 ```
 
@@ -463,12 +470,40 @@ import { CqrsModule } from '@nestjs/cqrs';
 - **Integration Tests cho Infrastructure**: Test repository với database thực hoặc in-memory
 - **E2E Tests**: Test toàn bộ flow từ controller đến database
 
+### Cấu trúc Test Files
+
+Test files được đặt trong thư mục `__tests__` trong mỗi module, tách biệt khỏi source code:
+
+```
+modules/
+  partner/
+    domain/
+      entities/
+        partner.entity.ts        # Source code
+    application/
+      use-cases/
+        create-partner.use-case.ts  # Source code
+    __tests__/                   # Test files
+      domain/
+        entities/
+          partner.entity.spec.ts
+      application/
+        use-cases/
+          create-partner.use-case.spec.ts
+```
+
+**Lợi ích:**
+- ✅ Tách biệt source code và test code
+- ✅ Dễ quản lý và tìm test files
+- ✅ Source code sạch, không có test files lẫn vào
+- ✅ Dễ exclude test files khỏi build/production
+
 ### Test Use Case (Isolated - Không phụ thuộc Infrastructure)
 
 Use case test nên **hoàn toàn độc lập** với infrastructure layer bằng cách mock repository interface:
 
 ```ts
-// application/use-cases/create-partner.use-case.spec.ts
+// __tests__/application/use-cases/create-partner.use-case.spec.ts
 import { Test, TestingModule } from '@nestjs/testing'
 import { CreatePartnerUseCase } from './create-partner.use-case'
 import { PARTNER_REPOSITORY } from '../../domain/repositories/partner-repository'
@@ -566,8 +601,8 @@ describe('CreatePartnerUseCase', () => {
 Domain test phải **hoàn toàn pure** - không import từ application/infrastructure/interface:
 
 ```ts
-// domain/entities/partner.entity.spec.ts
-import { Partner } from './partner.entity'
+// __tests__/domain/entities/partner.entity.spec.ts
+import { Partner } from '../../../domain/entities/partner.entity'
 
 // ✅ QUAN TRỌNG: Chỉ import domain, KHÔNG import infrastructure/application
 // ❌ import { PartnerRepository } from '../repositories/partner-repository'  // SAI!
