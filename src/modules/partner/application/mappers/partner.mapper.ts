@@ -1,4 +1,4 @@
-import { Partner } from '../../domain/entities/partner.entity'
+import type { Partner } from '../../domain/entities/partner.entity'
 import { PartnerResponseDto } from '../dto/partner-response.dto'
 
 // Map domain entity to response DTO

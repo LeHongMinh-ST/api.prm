@@ -1,7 +1,5 @@
 import { BaseEntity } from '../../../../shared/kernel/base-entity'
-
-export type PartnerStatus = 'active' | 'inactive' | 'terminated'
-export type PartnerType = 'dealer' | 'vendor' | 'distributor'
+import type { PartnerStatus, PartnerType } from '../types/partner.types'
 
 // Partner entity defines business rules for partner aggregate
 export class Partner extends BaseEntity<string> {

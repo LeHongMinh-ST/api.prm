@@ -13,14 +13,17 @@ export class CreatePartnerUseCase {
 
   // Execute create partner flow with basic validation and mapping
   async execute(dto: CreatePartnerDto) {
+    // Create domain entity with business logic
     const partner = new Partner({
       id: crypto.randomUUID(),
       name: dto.name,
       status: 'active',
       type: dto.type
     })
-    await this.partnerRepo.save(partner)
-    return toPartnerResponseDto(partner)
+    // Repository returns domain entity
+    const savedPartner = await this.partnerRepo.save(partner)
+    // Map domain entity to response DTO
+    return toPartnerResponseDto(savedPartner)
   }
 }
 
